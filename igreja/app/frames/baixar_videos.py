@@ -373,12 +373,12 @@ class BaixarFrame(ttk.Frame):
     def _build_outtmpl(self, title, fmt_mode, quality_choice):
         stem = self._sanitize_filename(title)
         is_video = "deo" in str(fmt_mode or "").lower()
-        is_holyrics = "Holyrics" in self.video_profile.get()
+        is_holyrics = self._is_holyrics_profile()
         final_ext = "mp4" if is_video and is_holyrics else "mkv" if is_video else "mp3"
 
         if is_video and quality_choice and quality_choice != "best":
             stem = f"{stem} [{quality_choice}]"
-        elif is_video and not is_holyrics:
+        elif is_video and not is_holyrics and self._is_youtube_service():
             stem = f"{stem} [max]"
 
         reserved_path = self._next_available_path(self.destination_folder, stem, final_ext)
@@ -772,6 +772,8 @@ class BaixarFrame(ttk.Frame):
         return "mús" in value or "mus" in value
 
     def _is_holyrics_profile(self, profile=None):
+        if not self._is_youtube_service():
+            return False
         value = str(profile if profile is not None else self.video_profile.get() or "")
         return "Holyrics" in value
 
@@ -2041,7 +2043,7 @@ class BaixarFrame(ttk.Frame):
 
         fmt_mode = self.selected_format.get()
         qual = self.selected_quality.get()
-        if str(qual).lower() == "best":
+        if self._is_youtube_service() and str(qual).lower() == "best":
             qual = "1080p"
             self.selected_quality.set(qual)
 
@@ -2109,6 +2111,8 @@ class BaixarFrame(ttk.Frame):
                     pass
 
     def download_media_v2(self, url, fmt_mode, quality_choice, cut_range=None):
+        if not self._is_youtube_service():
+            quality_choice = "best"
 
         try:
             outtmpl, reserved_path = self._resolve_download_target(url, fmt_mode, quality_choice)
@@ -2283,7 +2287,7 @@ class BaixarFrame(ttk.Frame):
                         f"O yt-dlp falhou sem detalhes adicionais ({type(yt_dlp_error).__name__})."
                     )
 
-                if yt_dlp_error is not None and "requested format is not available" in str(yt_dlp_error).lower():
+                if self._is_quality_strict(quality_choice) and yt_dlp_error is not None and "requested format is not available" in str(yt_dlp_error).lower():
                     raise RuntimeError(f"A qualidade selecionada ({quality_choice}) não está disponível para este vídeo.")
 
                 if pytubefix_error is not None and self._is_youtube_service():
@@ -2352,7 +2356,7 @@ class BaixarFrame(ttk.Frame):
                     "O YouTube retornou apenas miniaturas para este vídeo. "
                     "Atualize o yt-dlp e tente novamente."
                 )
-            elif "requested format is not available" in error_msg:
+            elif "requested format is not available" in error_msg and self._is_quality_strict(quality_choice):
                 msg = (
                     f"A qualidade selecionada ({quality_choice}) não está disponível para este vídeo."
                 )

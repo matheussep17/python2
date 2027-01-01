@@ -5,12 +5,15 @@ import queue
 import threading
 import subprocess
 import time
+import tempfile
+from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
 import ttkbootstrap as ttk
 from ttkbootstrap.constants import *
 
+from app.document_conversion import DOCUMENT_OUTPUTS, OFFICE_FILTERS, find_libreoffice
 from app.ui.output_folder import OutputFolderMixin
 from app.ui.theme import get_theme_profile
 from app.utils import (
@@ -22,7 +25,7 @@ from app.utils import (
 VIDEO_EXTS = {"mp4", "avi", "mkv", "mov", "webm", "flv", "m4v", "mpeg", "mpg"}
 AUDIO_EXTS = {"wav", "mp3"}
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "cr2"}
-ALL_EXTS = VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS
+ALL_EXTS = VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS | DOCUMENT_OUTPUTS.keys()
 
 
 def is_video_file(p): return _ext(p) in VIDEO_EXTS or _ext(p) in AUDIO_EXTS
@@ -90,7 +93,7 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
 
         header = ttk.Frame(card, style="Card.TFrame")
         header.pack(fill="x")
-        ttk.Label(header, text="Conversor de Vídeo / Áudio / Imagem", style="SectionTitle.TLabel").pack(side="left")
+        ttk.Label(header, text="Conversor de Arquivos", style="SectionTitle.TLabel").pack(side="left")
         ttk.Separator(card).pack(fill="x", pady=12)
 
         # --- Arquivos ---
@@ -114,7 +117,7 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
         if HAS_DND:
             ttk.Label(
                 files_inner,
-                text="Arraste e solte videos/audios (mp4, mkv, mp3...) ou imagens (jpg, png, cr2...)",
+                text="Arraste e solte arquivos de mídia, imagens, documentos, planilhas ou PDFs.",
                 style="SurfaceMuted.TLabel",
             ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 4))
 
@@ -283,6 +286,9 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
         if not self.fmt_row_visible:
             self.fmt_row.pack(fill="x", pady=(8, 5))
             self.fmt_row_visible = True
+        if self.current_mode == "document":
+            self.quality_row.pack_forget()
+        else:
             self.quality_row.pack(fill="x", pady=(0, 5))
 
     def _hide_format_row(self):
@@ -424,14 +430,20 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
         if len(self.input_files) == 1:
             custom_name = (self.output_name_var.get() or "").strip()
             if custom_name:
-                if "." not in os.path.basename(custom_name):
+                if original_ext in DOCUMENT_OUTPUTS:
+                    if not custom_name.lower().endswith(f".{out_ext}"):
+                        custom_name = f"{custom_name}.{out_ext}"
+                elif "." not in os.path.basename(custom_name):
                     custom_name = f"{custom_name}.{out_ext}"
                 return self._next_available_path(os.path.join(output_dir, custom_name))
         else:
             custom_var = self.output_name_vars.get(in_path)
             custom_name = (custom_var.get() if custom_var else "").strip()
             if custom_name:
-                if "." not in os.path.basename(custom_name):
+                if original_ext in DOCUMENT_OUTPUTS:
+                    if not custom_name.lower().endswith(f".{out_ext}"):
+                        custom_name = f"{custom_name}.{out_ext}"
+                elif "." not in os.path.basename(custom_name):
                     custom_name = f"{custom_name}.{out_ext}"
                 return self._next_available_path(os.path.join(output_dir, custom_name))
 
@@ -571,24 +583,12 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
             self._refresh_output_name()
             return
 
-        all_video = all(is_video_file(p) for p in self.input_files)
-        all_image = all(is_image_file(p) for p in self.input_files)
-        if not (all_video or all_image):
-            messagebox.showerror("Selecao invalida", "Selecione apenas VIDEO/AUDIO ou apenas IMAGEM.")
-            self._hide_format_row()
-            self._hide_audio_row()
-            self.format_menu.config(values=[])
-            self._refresh_output_name()
-            return
-
-        self.current_mode = "image" if all_image else "video"
+        self.current_mode, values = self._conversion_options(self.input_files)
         if self.current_mode == "video":
             self._show_audio_row()
         else:
             self.remove_audio.set(False)
             self._hide_audio_row()
-
-        values = self.image_formats if self.current_mode == "image" else self.video_formats
 
         if len(self.input_files) == 1:
             original_ext = _ext(self.input_files[0])
@@ -603,12 +603,25 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
         self._refresh_output_name()
         self._update_action_state()
 
+    def _conversion_options(self, paths):
+        if all(is_video_file(path) for path in paths):
+            return "video", self.video_formats
+        if all(is_image_file(path) for path in paths):
+            return "image", self.image_formats
+
+        formats = [DOCUMENT_OUTPUTS.get(_ext(path), ()) for path in paths]
+        return "document", [
+            ext for ext in formats[0] if all(ext in options for options in formats)
+        ]
+
     def selecionar_arquivos(self):
         tipos = [
             ("Video/Audio/Imagem", "*.mp4 *.avi *.mkv *.mov *.webm *.flv *.m4v *.wav *.mp3 *.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff *.cr2"),
             ("Videos", "*.mp4 *.avi *.mkv *.mov *.webm *.flv *.m4v"),
             ("Audio", "*.wav *.mp3"),
             ("Imagens", "*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff *.cr2"),
+            ("Documentos", "*.doc *.docx *.odt *.pdf"),
+            ("Planilhas", "*.xls *.xlsx *.ods *.csv"),
             ("Todos", "*.*")
         ]
         paths = filedialog.askopenfilenames(title="Selecione arquivo(s)", filetypes=tipos)
@@ -672,9 +685,8 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
             self._update_visibility()
             return
 
-        all_video = all(is_video_file(p) for p in self.input_files)
-        all_image = all(is_image_file(p) for p in self.input_files)
-        if not (all_video or all_image):
+        _, formats = self._conversion_options(self.input_files)
+        if not formats:
             if append and previous_files:
                 self.input_files = previous_files
                 self._set_selected_files(previous_files, append=False)
@@ -684,7 +696,7 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
                 self.label_formato.config(text="")
                 self._update_format_menu()
                 self._update_visibility()
-            messagebox.showerror("Selecao invalida", "Nao misture imagens com videos/audios na mesma fila.")
+            messagebox.showerror("Selecao invalida", "Selecione arquivos com um formato de saída em comum.")
             return
 
         if len(self.input_files) == 1:
@@ -731,16 +743,22 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
             messagebox.showerror("Erro", "Selecione arquivo(s) primeiro.")
             return
 
-        all_video = all(is_video_file(p) for p in self.input_files)
-        all_image = all(is_image_file(p) for p in self.input_files)
-        if not (all_video or all_image):
-            messagebox.showerror("Selecao invalida", "Selecione apenas VIDEO/AUDIO ou apenas IMAGEM.")
+        mode, formats = self._conversion_options(self.input_files)
+        if not formats:
+            messagebox.showerror("Selecao invalida", "Selecione arquivos com um formato de saída em comum.")
             return
 
         formato_destino = self.formato_destino.get()
-        if not formato_destino:
+        if formato_destino not in formats:
             messagebox.showerror("Erro", "Selecione um formato de saida.")
             return
+
+        office = None
+        if mode == "document" and any(_ext(path) != "pdf" for path in self.input_files):
+            office = find_libreoffice()
+            if not office:
+                messagebox.showerror("LibreOffice", "Instale o LibreOffice para converter documentos e planilhas.")
+                return
 
         try:
             self.ensure_output_dir(self.input_files[0])
@@ -782,7 +800,7 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
 
         threading.Thread(
             target=self._batch_convert_worker,
-            args=(self.input_files[:], formato_destino),
+            args=(self.input_files[:], formato_destino, office),
             daemon=True
         ).start()
 
@@ -795,7 +813,7 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
                 except Exception:
                     pass
 
-    def _batch_convert_worker(self, files, out_ext):
+    def _batch_convert_worker(self, files, out_ext, office=None):
         try:
             total = len(files)
             last_out = None
@@ -806,16 +824,22 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
                 if self.cancel_requested:
                     break
 
-                mode = "image" if is_image_file(in_path) and not is_video_file(in_path) else "video"
                 out_path = self._build_output_path(in_path, out_ext)
                 self._current_output_path = out_path
 
                 self.ui_queue.put(("status", f"[{idx}/{total}] Preparando..."))
-                ok = (
-                    self._convert_single_image(in_path, out_path, idx, total)
-                    if mode == "image"
-                    else self._convert_single_video(in_path, out_path, idx, total)
-                )
+                if _ext(in_path) in DOCUMENT_OUTPUTS:
+                    try:
+                        self._convert_document(in_path, out_path, out_ext, office)
+                        ok = not self.cancel_requested
+                    except Exception as exc:
+                        if not self.cancel_requested:
+                            self.ui_queue.put(("error", f"{os.path.basename(in_path)}: {exc}"))
+                        ok = False
+                elif is_image_file(in_path):
+                    ok = self._convert_single_image(in_path, out_path, idx, total)
+                else:
+                    ok = self._convert_single_video(in_path, out_path, idx, total)
                 if not ok:
                     failures += 1
                     if self.cancel_requested:
@@ -851,6 +875,52 @@ class ConverterFrame(OutputFolderMixin, ttk.Frame):
         finally:
             self.proc = None
             self.is_converting = False
+
+    def _convert_document(self, in_path, out_path, out_ext, office):
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(out_path)) as folder:
+            temp_dir = Path(folder)
+            converted = temp_dir / f"{Path(in_path).stem}.{out_ext}"
+            if _ext(in_path) == "pdf":
+                from pypdf import PdfReader
+
+                with open(in_path, "rb") as source, converted.open("w", encoding="utf-8") as output:
+                    has_text = False
+                    for page in PdfReader(source).pages:
+                        if self.cancel_requested:
+                            return
+                        page_text = page.extract_text() or ""
+                        has_text = has_text or bool(page_text.strip())
+                        output.write(page_text + "\n\n")
+                    if not has_text:
+                        raise RuntimeError("O PDF não tem texto selecionável. PDFs digitalizados exigem OCR.")
+            else:
+                args = [
+                    office, f"-env:UserInstallation={(temp_dir / 'profile').as_uri()}",
+                    "--headless", "--convert-to", OFFICE_FILTERS.get(out_ext, out_ext),
+                    "--outdir", str(temp_dir), in_path,
+                ]
+                self.proc = subprocess.Popen(
+                    args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    creationflags=create_no_window_flags(),
+                )
+                try:
+                    if self.cancel_requested:
+                        self.proc.terminate()
+                    output, _ = self.proc.communicate()
+                    if self.cancel_requested:
+                        return
+                    if self.proc.returncode or not converted.is_file():
+                        details = output.decode(errors="replace").strip()
+                        raise RuntimeError(f"Falha ao converter {Path(in_path).name} no LibreOffice. {details}")
+                finally:
+                    self.proc = None
+
+            if not self.cancel_requested:
+                # Publish a completed file without replacing a concurrent output.
+                if os.name == "nt":
+                    os.rename(converted, out_path)
+                else:
+                    os.link(converted, out_path)
 
     def _convert_single_video(self, in_path, out_path, idx, total):
         try:
